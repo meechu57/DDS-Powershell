@@ -12,12 +12,14 @@ $newServer = $env:newServerName
 $newServer += "."
 $newServer += (Get-CimInstance Win32_ComputerSystem).Domain
 
-# Find the IP of the new server. If the new server cannot be found, exit the script.
-try {
-  $newServerIP = (Get-NetIPAddress -CimSession $newServer -AddressFamily IPv4 | where { $_.InterfaceAlias -notmatch 'Loopback'}).IPAddress 
-} catch {
-  Write-Host "$newServer was not found on the network. Please check the name that was input and try again."
-  Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") $newServer was not found on the network. Please check the name that was input and try again."
+# The IP of the new server.
+$newServerIP = $env:newServerIp
+
+# Verify the new server IP.
+$newServerIPs = (Get-NetIPAddress -CimSession $newServer -AddressFamily IPv4 | where { $_.InterfaceAlias -notmatch 'Loopback'}).IPAddress 
+if (-not ($newServerIPs -contains $newServerIP)) {
+  Write-Host "The new server IP $newServerIP was not found. Please verify your IP and try again."
+  Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The new server IP $newServerIP was not found. Please verify your IP and try again."
   
   exit 1
 }
