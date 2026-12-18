@@ -145,6 +145,17 @@ function Audit-UAC {
   }
 }
 
+# Gets the AC and DC index values of a power setting.
+# Returns an empty array if the setting doesn't exist on this device.
+function Get-PowerIndex {
+  param([string]$SubGroup, [string]$Setting)
+  
+  $values = powercfg /qh SCHEME_CURRENT $SubGroup $Setting 2>$null | Select-String -Pattern "Power Setting Index: (.*)" | ForEach-Object { $_.Matches.Groups[1].Value }
+  $found = @($values | Where-Object { $_ })
+  
+  return ,$found
+}
+
 # Audit Power Options.
 function Audit-PowerOptions {
   # Assigning these as variables for readability purposes
@@ -156,39 +167,43 @@ function Audit-PowerOptions {
   # Power options to verify
   $subSleep = @('STANDBYIDLE', 'HYBRIDSLEEP', 'HIBERNATEIDLE', 'RTCWAKE')
   $usb = @($usbSelectiveSuspend, $hubSelectiveSuspend, $usbLinkPowerManagement)
-  $subSleepVerification = $null
+  $subSleepVerification = $true
   $usbVerification = $null
-  $diskVerification = $null
+  $diskVerification = $true
   $hibernateVerification = $null
   
   # Start of verification in the log
   Write-Host "Auditing Power Options..."
-  Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Auditing Power Options..." 
+  Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Auditing Power Options..."
   
-  # Verify the results of the SUB_SLEEP GUID
+  # Verify the results of the SUB_SLEEP GUID. A setting that doesn't exist on this device is skipped.
   foreach ($i in $subSleep) {
-    $index = powercfg /qh SCHEME_CURRENT SUB_SLEEP $i | Select-String -Pattern "Power Setting Index: (.*)" | ForEach-Object { $_.Matches.Groups[1].Value }
-    if ($index[0] -ne '0x00000000' -or $index[1] -ne '0x00000000') {
+    $index = Get-PowerIndex -SubGroup SUB_SLEEP -Setting $i
+    if ($index.Count -eq 0) {
+      if ($verbose -eq $true) { Write-Host "The $i power setting is not available on this device. Skipping." }
+      Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The $i power setting is not available on this device. Skipping."
+    } elseif (@($index | Where-Object { $_ -ne '0x00000000' }).Count -gt 0) {
       if ($verbose -eq $true) { Write-Host "WARNING! The $i power setting was not set correctly. Manual investigation required." }
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") WARNING! The $i power setting was not set correctly. Manual investigation required."
       
       $subSleepVerification = $false
       break
-    } else {
-     $subSleepVerification = $true
-   }
+    }
   }
   
   $usbErrors = 0
-  # Verify the results of the USB GUID
+  # Verify the results of the USB GUID. A setting that doesn't exist on this device is skipped.
   foreach ($i in $usb) {
-   $index = powercfg /qh SCHEME_CURRENT $usbSubGUID $i | Select-String -Pattern "Power Setting Index: (.*)" | ForEach-Object { $_.Matches.Groups[1].Value }
-   if ($index[0] -ne '0x00000000' -or $index[1] -ne '0x00000000') {
+    $index = Get-PowerIndex -SubGroup $usbSubGUID -Setting $i
+    if ($index.Count -eq 0) {
+      if ($verbose -eq $true) { Write-Host "A USB power setting ($i) is not available on this device. Skipping." }
+      Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") A USB power setting ($i) is not available on this device. Skipping."
+    } elseif (@($index | Where-Object { $_ -ne '0x00000000' }).Count -gt 0) {
       if ($verbose -eq $true) { Write-Host "WARNING! One of the USB setting was not set correctly. Manual investigation required." }
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") WARNING! One of the USB setting was not set correctly. Manual investigation required."
-     
+      
       $usbErrors++
-   }
+    }
   }
   if ($usbErrors -eq 0) {
     $usbVerification = $true
@@ -197,21 +212,22 @@ function Audit-PowerOptions {
   }
   
   # Verify the results of VIDEOIDLE
-  $index = powercfg /qh SCHEME_CURRENT SUB_VIDEO VIDEOIDLE | Select-String -Pattern "Power Setting Index: (.*)" | ForEach-Object { $_.Matches.Groups[1].Value }
-  if ($index[0] -ne '0x00001518' -or $index[1] -ne '0x00001518') {
+  $index = Get-PowerIndex -SubGroup SUB_VIDEO -Setting VIDEOIDLE
+  if ($index.Count -gt 0 -and @($index | Where-Object { $_ -ne '0x00001518' }).Count -gt 0) {
     if ($verbose -eq $true) { Write-Host "WARNING! The VIDEOIDLE power setting was not set to 90 minutes. You may want to change this!" }
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") WARNING! The VIDEOIDLE power setting was not set to 90 minutes. You may want to change this!"
   }
   
-  # Verify the results of DISKIDLE
-  $index = powercfg /qh SCHEME_CURRENT SUB_DISK DISKIDLE | Select-String -Pattern "Power Setting Index: (.*)" | ForEach-Object { $_.Matches.Groups[1].Value }
-  if ($index[0] -ne '0x00000000' -or $index[1] -ne '0x00000000') {
+  # Verify the results of DISKIDLE. A setting that doesn't exist on this device is skipped.
+  $index = Get-PowerIndex -SubGroup SUB_DISK -Setting DISKIDLE
+  if ($index.Count -eq 0) {
+    if ($verbose -eq $true) { Write-Host "The DISKIDLE power setting is not available on this device. Skipping." }
+    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The DISKIDLE power setting is not available on this device. Skipping."
+  } elseif (@($index | Where-Object { $_ -ne '0x00000000' }).Count -gt 0) {
     if ($verbose -eq $true) { Write-Host "WARNING! The DISKIDLE power setting was not set correctly. Manual investigation required." }
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") WARNING! The DISKIDLE power setting was not set correctly. Manual investigation required."
     
     $diskVerification = $false
-  } else {
-    $diskVerification = $true
   }
   
   # Verify the results of Hibernation
@@ -229,7 +245,7 @@ function Audit-PowerOptions {
   # Verify the overall results
   if ($subSleepVerification -eq $true -and $usbVerification -eq $true -and $diskVerification -eq $true -and $hibernateVerification -eq $true) {
     Write-Host "All power options are successfully set."
-    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") All power options are successfully set." 
+    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") All power options are successfully set."
     
     return $true
   } else {
@@ -246,7 +262,7 @@ function Audit-WindowsFirewall {
   $errors = 0
   
   # Get the values of the 'Enabled' property for all three firewalls listed in the Get-NetFirewallProfile cmdlet.
-  $firewalls = Get-NetFirewallProfile | Select-Object Name, Enabled
+  $firewalls = Get-NetFirewallProfile -ErrorAction SilentlyContinue | Select-Object Name, Enabled
   
   # Ensure that we grabbed the values above correctly
   if ($firewalls) {
@@ -273,10 +289,17 @@ function Audit-WindowsFirewall {
     # If any of the firewalls are enabled
     else {
       Write-Host "$($errors) firewall(s) are enabled. Manual investigation required."
-      Add-Content -Path $logPath -Value "$($errors) firewall(s) are enabled. Manual investigation required."
+      Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") $($errors) firewall(s) are enabled. Manual investigation required."
     
       return $false
     }
+  }
+  else {
+    # The profiles couldn't be read, so the result can't be trusted as a pass.
+    Write-Host "Unable to read the Windows Firewall profiles. Manual investigation required."
+    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Unable to read the Windows Firewall profiles. Manual investigation required."
+    
+    return $false
   }
 }
 
@@ -309,9 +332,9 @@ function Audit-Services {
   Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Auditing Services..."
 
   # Pulls the services to variables for use later
-  $fdrpService = Get-Service -name FDResPub
-  $ssdpService = Get-Service -name SSDPSRV
-  $upnpService = Get-Service -name upnphost
+  $fdrpService = Get-Service -name FDResPub -ErrorAction SilentlyContinue
+  $ssdpService = Get-Service -name SSDPSRV -ErrorAction SilentlyContinue
+  $upnpService = Get-Service -name upnphost -ErrorAction SilentlyContinue
   
   # For error tracking
   $errors = 0
@@ -439,8 +462,8 @@ function Audit-IsoMounting {
 
 # Audit NIC Configuration.
 function Audit-NicConfiguration {
-  # Get the physical NIC(s). Ignore wireless NICs.
-  $NICs = Get-NetAdapter -Physical | Where-Object {$_.Name -notmatch "Wi-Fi|Wireless"} | Where-Object {$_.Status -eq "Up"}
+  # Get all physical NIC(s).
+  $NICs = Get-NetAdapter -Physical
 
   # For error tracking. Should only be incremented if any of the below variables are Null.
   $errors = 0
@@ -461,11 +484,12 @@ function Audit-NicConfiguration {
     $GE = (Get-NetAdapterAdvancedProperty -Name $NIC.Name -DisplayName "Green Ethernet" -ErrorAction SilentlyContinue).RegistryValue # Should be 0
     $ULPM = (Get-NetAdapterAdvancedProperty -Name $NIC.Name -DisplayName "Ultra Low Power Mode" -ErrorAction SilentlyContinue).RegistryValue # Should be 0
     $PCI = (Get-NetAdapterAdvancedProperty -Name $NIC.Name -DisplayName "PCI Express Link Power Saving" -ErrorAction SilentlyContinue).RegistryValue # Should be 0
-    $speed = (Get-NetAdapterAdvancedProperty -Name $NIC.Name -DisplayName "Speed & Duplex").RegistryValue # Should be 0
+    $speed = (Get-NetAdapterAdvancedProperty -Name $NIC.Name -DisplayName "Speed & Duplex" -ErrorAction SilentlyContinue).RegistryValue # Should be 0
     $powerWoMP = (Get-NetAdapterPowerManagement -Name $NIC.Name -ErrorAction SilentlyContinue).WakeOnMagicPacket # Should be "Disabled"
     $powerWoP = (Get-NetAdapterPowerManagement -Name $NIC.Name -ErrorAction SilentlyContinue).WakeOnPattern # Should be "Disabled"
     $powerSaving = (Get-NetAdapterPowerManagement -Name $NIC.Name -ErrorAction SilentlyContinue).AllowComputerToTurnOffDevice # Should be "Disabled"
-    $linkSpeed = (Get-NetAdapter -Name $NIC.Name).LinkSpeed # Should be '1 Gbps'
+    $linkSpeed = $NIC.LinkSpeed # Display value, for example '1 Gbps'
+    $linkSpeedBps = $NIC.Speed # Should be at least 1000000000 (1 Gbps) on a connected wired NIC
     
     # Should be false for IPv6 to be disabled on the NIC
     if($IPv6 -eq $false) {
@@ -562,10 +586,10 @@ function Audit-NicConfiguration {
     if ($PCI -eq 0) {
       if ($verbose -eq $true) { Write-Host "PCI Express Link Power Saving is correctly configured on NIC: $($NIC.Name)." }
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") PCI Express Link Power Saving is correctly configured on NIC: $($NIC.Name)."
-    } elseif ($ULPM -eq $null -or $ULPM -eq "Unsupported") {
+    } elseif ($PCI -eq $null -or $PCI -eq "Unsupported") {
       if ($verbose -eq $true) { Write-Host "PCI Express Link Power Saving is not an option on NIC: $($NIC.Name)." }
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") PCI Express Link Power Saving is not an option on NIC: $($NIC.Name)."
-    } elseif ($ULPM -ne 0) {
+    } elseif ($PCI -ne 0) {
       if ($verbose -eq $true) { Write-Host "PCI Express Link Power Saving is not disabled on NIC: $($NIC.Name)." }
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") PCI Express Link Power Saving is not disabled on NIC: $($NIC.Name)."
       $errors++
@@ -589,7 +613,7 @@ function Audit-NicConfiguration {
     if ($powerWoMP -eq "Disabled") {
       if ($verbose -eq $true) { Write-Host "Power Management Wake on Magic Packet is correctly configured on NIC: $($NIC.Name)." }
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Power Management Wake on Magic Packet is correctly configured on NIC: $($NIC.Name)."
-    } elseif ($powerWoMP -eq $null) {
+    } elseif ($powerWoMP -eq $null -or $powerWoMP -eq "Unsupported") {
       if ($verbose -eq $true) { Write-Host "Power Management Wake on Magic Packet is not an option on NIC: $($NIC.Name)." }
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Power Management Wake on Magic Packet is not an option on NIC: $($NIC.Name)."
     } elseif ($powerWoMP -ne "Disabled") {
@@ -601,7 +625,7 @@ function Audit-NicConfiguration {
     if ($powerWoP -eq "Disabled") {
       if ($verbose -eq $true) { Write-Host "Power Management Wake on Pattern Match is correctly configured on NIC: $($NIC.Name)." }
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Power Management Wake on Pattern Match is correctly configured on NIC: $($NIC.Name)."
-    } elseif ($powerWoP -eq $null) {
+    } elseif ($powerWoP -eq $null -or $powerWoP -eq "Unsupported") {
       if ($verbose -eq $true) { Write-Host "Power Management Wake on Pattern Match is not an option on NIC: $($NIC.Name)." }
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Power Management Wake on Pattern Match is not an option on NIC: $($NIC.Name)."
     } elseif ($powerWoP -ne "Disabled") {
@@ -613,7 +637,7 @@ function Audit-NicConfiguration {
     if ($powerSaving -eq "Disabled") {
       if ($verbose -eq $true) { Write-Host "Power Management Allow Computer to Turn Off Device is correctly configured on NIC: $($NIC.Name)." }
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Power Management Allow Computer to Turn Off Device is correctly configured on NIC: $($NIC.Name)."
-    } elseif ($powerSaving -eq $null) {
+    } elseif ($powerSaving -eq $null -or $powerSaving -eq "Unsupported") {
       if ($verbose -eq $true) { Write-Host "Power Management Allow Computer to Turn Off Device is not an option on NIC: $($NIC.Name)." }
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Power Management Allow Computer to Turn Off Device is not an option on NIC: $($NIC.Name)."
     } elseif ($powerSaving -ne "Disabled") {
@@ -622,20 +646,24 @@ function Audit-NicConfiguration {
       $errors++
     }
     
-    if ($linkSpeed -eq "1 Gbps") {
-      if ($verbose -eq $true) { Write-Host "The NIC $($NIC.Name) is running at 1 Gbps." }
-      Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The NIC $($NIC.Name) is running at 1 Gbps."
-    } elseif ($linkSpeed -eq $null) {
+    # Only a connected wired NIC is expected to run at 1 Gbps or faster. It only fails if it's below 1 Gbps.
+    if ($NIC.Status -ne "Up" -or $NIC.PhysicalMediaType -ne "802.3") {
+      if ($verbose -eq $true) { Write-Host "Skipping the link speed check on NIC: $($NIC.Name). It isn't a connected wired adapter." }
+      Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Skipping the link speed check on NIC: $($NIC.Name). It isn't a connected wired adapter."
+    } elseif ($linkSpeedBps -eq $null) {
       if ($verbose -eq $true) { Write-Host "Link Speed not found on NIC: $($NIC.Name)." }
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Link Speed not found on NIC: $($NIC.Name)."
-    } elseif ($linkSpeed -ne "1 Gbps") {
-      if ($verbose -eq $true) { Write-Host "The NIC $($NIC.Name) is running at 1 Gbps. It's currently running at $linkSpeed." }
-      Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The NIC $($NIC.Name) is running at 1 Gbps. It's currently running at $linkSpeed."
+    } elseif ($linkSpeedBps -lt 1000000000) {
+      if ($verbose -eq $true) { Write-Host "The NIC $($NIC.Name) is running below 1 Gbps. It's currently running at $linkSpeed." }
+      Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The NIC $($NIC.Name) is running below 1 Gbps. It's currently running at $linkSpeed."
       $errors++
+    } else {
+      if ($verbose -eq $true) { Write-Host "The NIC $($NIC.Name) is running at $linkSpeed." }
+      Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The NIC $($NIC.Name) is running at $linkSpeed."
     }
     
     # If the IP of the NIC is staic and not manual.
-    if ((Get-NetIPAddress -InterfaceAlias $NIC.Name).PrefixOrigin -eq "Manual") {
+    if ((Get-NetIPAddress -InterfaceAlias $NIC.Name -ErrorAction SilentlyContinue).PrefixOrigin -eq "Manual") {
       if ($verbose -eq $true) { Write-Host "The NIC $($NIC.name) has a static IP." }
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The NIC $($NIC.name) has a static IP."
       
@@ -684,39 +712,41 @@ function Audit-NicConfiguration {
 
 # Audit USB Settings.
 function Audit-UsbSettings {
-  # For error tracking with USB controllers
-  $usbControllerErrors = 0
-  
-  # For error tracking with USB devices
-  $usbDeviceErrors = 0
-  
   Write-Host "Auditing USB power settings..."
   Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Auditing USB power settings..."
   
   # For error tracking
-    $usbErrors = 0
-
+  $usbErrors = 0
+  
+  try {
     # Dynamic power devices
-    $powerMgmt = Get-CimInstance -ClassName MSPower_DeviceEnable -Namespace root/WMI
+    $powerMgmt = Get-CimInstance -ClassName MSPower_DeviceEnable -Namespace root/WMI -ErrorAction Stop
 
     # Get all USB devices with dynamic power options
-    $usbDevices = Get-CimInstance -ClassName Win32_PnPEntity |
+    $usbDevices = Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction Stop |
         Select-Object Name, @{ Name = "Enable"; Expression = { 
             $powerMgmt | Where-Object InstanceName -Like "*$($_.PNPDeviceID)*" | Select-Object -ExpandProperty Enable }} |
                 Where-Object { $null -ne $_.Enable -and $_.Enable -eq $true } |  
                     Where-Object {$_.Name -like "*USB*" -and $_.Name -notlike "*Virtual*"}
+  } catch {
+    # The settings couldn't be read, so the result can't be trusted as a pass.
+    Write-Host "Unable to read the USB power settings. Manual investigation required: $_"
+    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Unable to read the USB power settings. Manual investigation required: $_"
+    
+    return $false
+  }
   
-    # Looking to see if the power settings are enabled for the USB devices/controllers
-    foreach ($i in $usbDevices) {
-      if ($i.Name -notlike "*USB GbE*") {
-        if ($verbose -eq $true) { Write-Host "The following USB device isn't properly configured: $($i.Name)" }
-        Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The following USB device isn't properly configured: $($i.Name)"
-  
-        $usbErrors++
-      }
+  # Looking to see if the power settings are enabled for the USB devices/controllers
+  foreach ($i in $usbDevices) {
+    if ($i.Name -notlike "*USB GbE*") {
+      if ($verbose -eq $true) { Write-Host "The following USB device isn't properly configured: $($i.Name)" }
+      Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The following USB device isn't properly configured: $($i.Name)"
+
+      $usbErrors++
     }
+  }
   
-  # If either of the variables are more than 0, 1 or more USB device or controller doesn't have their power option disabled.
+  # If the variable is more than 0, 1 or more USB device or controller doesn't have their power option disabled.
   if ($usbErrors -ne 0) {
     Write-Host "$usbErrors USB controller/USB device(s) don't have their power settings disabled."
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") $usbErrors USB controller/USB device(s) don't have their power settings disabled."
@@ -797,58 +827,56 @@ function Audit-UCPD {
   Write-Host "Auditing the UCPD driver..."
   Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Auditing the UCPD driver..."
 
-  $configured = $false
+  # The driver and the scheduled task are tracked separately. Both must be configured for this to pass.
+  $driverConfigured = $false
+  $taskConfigured = $false
 
   # Get the current state of the registry key
-  $UCPDRegistry = Get-ItemProperty -Path “HKLM:\SYSTEM\CurrentControlSet\Services\UCPD” -Name “Start” -ErrorAction SilentlyContinue
+  $UCPDRegistry = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\UCPD" -Name "Start" -ErrorAction SilentlyContinue
 
-  # Set the registry key if it exists. If the key doesn't exist, we shouldn't have to worry about it.
+  # The driver should be disabled (Start = 4). If the driver doesn't exist, there is nothing to configure.
   if ($UCPDRegistry -and $UCPDRegistry.Start -eq 4) {
-   if ($verbose -eq $true) {  Write-Host "The UCPD driver is configured correctly." }
-    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The UCPD driver is configured correctly."
+    if ($verbose -eq $true) { Write-Host "The UCPD driver is disabled." }
+    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The UCPD driver is disabled."
 
-    $configured = $true
+    $driverConfigured = $true
   } elseif ($UCPDRegistry -eq $null) {
     if ($verbose -eq $true) { Write-Host "The UCPD driver doesn't exist." }
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The UCPD driver doesn't exist."
 
-    $configured = $true
+    $driverConfigured = $true
   } else {
-    if ($verbose -eq $true) { Write-Host "The UCPD driver is not configured correctly." }
-    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The UCPD driver is not configured correctly."
-
-    $configured = $false
+    if ($verbose -eq $true) { Write-Host "The UCPD driver is not disabled." }
+    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The UCPD driver is not disabled."
   }
 
   # Get the current state of the scheduled task.
   $UCPDTask = Get-ScheduledTask -TaskPath "\Microsoft\Windows\AppxDeploymentClient\" -TaskName "UCPD velocity" -ErrorAction SilentlyContinue
 
-  # Disable the scheduled task if it exists.
-  if ($UCPDTask -and $UCPDTask.State -eq "Disabled" ) {
-    if ($verbose -eq $true) { Write-Host "The UCPD driver scheduled task is configured correctly." }
-    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The UCPD driver scheduled task is configured correctly."
+  # The task should be disabled. If the task doesn't exist, there is nothing to configure.
+  if ($UCPDTask -and $UCPDTask.State -eq "Disabled") {
+    if ($verbose -eq $true) { Write-Host "The UCPD driver scheduled task is disabled." }
+    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The UCPD driver scheduled task is disabled."
 
-    $configured = $true
+    $taskConfigured = $true
   } elseif ($UCPDTask -eq $null) {
     if ($verbose -eq $true) { Write-Host "The UCPD driver scheduled task doesn't exist." }
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The UCPD driver scheduled task doesn't exist."
 
-    $configured = $false
+    $taskConfigured = $true
   } else {
-    if ($verbose -eq $true) { Write-Host "The UCPD driver scheduled task is not configured correctly." }
-    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The UCPD driver scheduled task is not configured correctly."
-
-    $configured = $false
+    if ($verbose -eq $true) { Write-Host "The UCPD driver scheduled task is not disabled." }
+    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The UCPD driver scheduled task is not disabled."
   }
 
-  if ($configured -eq $true) {
+  if ($driverConfigured -eq $true -and $taskConfigured -eq $true) {
     if ($verbose -eq $true) { Write-Host "The UCPD driver is configured correctly." }
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The UCPD driver is configured correctly."
 
     return $true
   } else {
-    if ($verbose -eq $true) {  Write-Host "The UCPD driver is configured correctly." }
-    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The UCPD driver is configured correctly."
+    Write-Host "The UCPD driver is not configured correctly."
+    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The UCPD driver is not configured correctly."
 
     return $false
   }
@@ -857,7 +885,7 @@ function Audit-UCPD {
 # Audit AutoRun and AutoPlay.
 function Audit-AutoRun {
   # Get the current value of the NoDriveTypeAutorun key
-  $autorunReg = Get-ItemProperty -Path “HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\policies\Explorer” -Name “NoDriveTypeAutorun” -ErrorAction SilentlyContinue
+  $autorunReg = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\policies\Explorer" -Name "NoDriveTypeAutorun" -ErrorAction SilentlyContinue
 
   # Set the value or create the NoDriveTypeAutorun key if it doesn't exist or isn't set correctly.
   if ($autorunReg -and $autorunReg.NoDriveTypeAutorun -eq 0xFF) {

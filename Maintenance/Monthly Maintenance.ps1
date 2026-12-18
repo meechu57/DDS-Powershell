@@ -7,6 +7,38 @@ switch ($env:scriptRunType) {
   Default { Write-Host "An error occurred when trying to set the log pathway. Setting the log path to the default." ; $logPath = "C:\DDS\Logs\Scripts.log" }
 }
 
+# Convert the script variables to local variables
+$override = $env:overrideAuditResults
+$verbose = $env:verbose
+
+# Make sure the log folder exists before anything is written to it.
+if (!(Test-Path 'C:\DDS\Logs')) {
+  New-Item -ItemType Directory -Path 'C:\DDS\Logs' -Force -ErrorAction Stop | Out-Null
+}
+
+# Runs a native command (reg, powercfg, etc.) and throws if the exit code is non-zero so try/catch can catch it.
+function Invoke-Native {
+  param([scriptblock]$Command)
+  $nativeOutput = & $Command 2>&1
+  if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code $LASTEXITCODE. $nativeOutput" }
+  $nativeOutput
+}
+
+# Sets a power setting to 0 for AC and DC. Settings that don't exist on this device are skipped.
+function Set-PowerValue {
+  param([string]$SubGroup, [string]$Setting)
+  
+  powercfg /qh SCHEME_CURRENT $SubGroup $Setting 2>&1 | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    if ($verbose -eq $true) { Write-Host "The $Setting power setting is not available on this device. Skipping." }
+    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The $Setting power setting is not available on this device. Skipping."
+    return
+  }
+  
+  Invoke-Native { powercfg /setacvalueindex SCHEME_CURRENT $SubGroup $Setting 0 }
+  Invoke-Native { powercfg /setdcvalueindex SCHEME_CURRENT $SubGroup $Setting 0 }
+}
+
 function Enable-PendingReboot {
   Write-Host "Setting the computer to 'Pending Reboot' state..."
   Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Setting the computer to 'Pending Reboot' state..."
@@ -22,7 +54,7 @@ function Enable-PendingReboot {
   else {
     # Create the RebootRequired key
     try {
-      New-Item -Path $regPath -Force | Out-Null
+      New-Item -Path $regPath -Force -ErrorAction Stop | Out-Null
     } catch {
       Write-Host "An error occurred when trying to create the RebootRequired key: $_"
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") An error occurred when trying to create the RebootRequired key: $_"
@@ -38,6 +70,8 @@ if ($auditInput -ne $null) {
   $auditInput = $auditInput.Trim()
   $auditInput = $auditInput.TrimEnd(',')
 } else {
+  Write-Host "The auditResults field is empty, so no audit results were found. Treating the device as compliant."
+  Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The auditResults field is empty, so no audit results were found. Treating the device as compliant."
   $auditInput = "Compliant"
 }
 
@@ -58,10 +92,6 @@ if ($auditInput -eq "Compliant") {
 
 # Convert the results to an array
 $auditInput = $auditInput -split ", "
-
-# Convert the script variables to local variables
-$override = $env:overrideAuditResults
-$verbose = $env:verbose
 
 # Create custom objects for each auditing input
 $logFiles = [PSCustomObject]@{
@@ -129,9 +159,9 @@ $vss = [PSCustomObject]@{
 $auditingArray = @($logFiles, $modernStandby, $uac, $powerOptions,  $firewall, $timeZone, $services, $fastBoot, $isoMounting, $nic, $usb, $adobe, $ucpd, $autoRun, $vss)
 
 # Goes through the input array and if the value matches the name in the custom objects above, it will set the value to 1.
-foreach ($input in $auditInput) {
+foreach ($auditItem in $auditInput) {
   foreach ($setting in $auditingArray) {
-    if ($setting.Name -eq $input) {
+    if ($setting.Name -eq $auditItem) {
       $setting.Value = 1
     }
   }
@@ -152,7 +182,7 @@ if ($logFiles.Value -eq 1 -or $override -eq $true) {
   # Checks to see if the Scripts.log file exists and creates it if it doesn't
   if(!(Test-Path 'C:\DDS\Logs\Scripts.log')) {
     try {
-      New-Item -ItemType File -Path "C:\DDS\Logs\Scripts.log" -Force
+      New-Item -ItemType File -Path "C:\DDS\Logs\Scripts.log" -Force -ErrorAction Stop
       
       if ($verbose -eq $true) { Write-Host "Added Scripts.log to the directory C:\DDS\Logs" }
     } catch {
@@ -163,7 +193,7 @@ if ($logFiles.Value -eq 1 -or $override -eq $true) {
   # Checks to see if the Maintenance.log file exists and creates it if it doesn't
   if(!(Test-Path 'C:\DDS\Logs\Maintenance.log')) {
     try {
-      New-Item -ItemType File -Path "C:\DDS\Logs\Maintenance.log" -Force
+      New-Item -ItemType File -Path "C:\DDS\Logs\Maintenance.log" -Force -ErrorAction Stop
       
       if ($verbose -eq $true) { Write-Host "Added Maintenance.log to the directory C:\DDS\Logs" }
     } catch {
@@ -174,7 +204,7 @@ if ($logFiles.Value -eq 1 -or $override -eq $true) {
   # Checks to see if the Staging.log file exists and creates it if it doesn't
   if(!(Test-Path 'C:\DDS\Logs\Staging.log')) {
     try {
-      New-Item -ItemType File -Path "C:\DDS\Logs\Staging.log" -Force
+      New-Item -ItemType File -Path "C:\DDS\Logs\Staging.log" -Force -ErrorAction Stop
       
       if ($verbose -eq $true) { Write-Host "Added Staging.log to the directory C:\DDS\Logs" }
     } catch {
@@ -185,7 +215,7 @@ if ($logFiles.Value -eq 1 -or $override -eq $true) {
   # Checks to see if the Audit.log file exists and creates it if it doesn't
   if(!(Test-Path 'C:\DDS\Logs\Audit.log')) {
     try {
-      New-Item -ItemType File -Path "C:\DDS\Logs\Audit.log" -Force
+      New-Item -ItemType File -Path "C:\DDS\Logs\Audit.log" -Force -ErrorAction Stop
       
       if ($verbose -eq $true) { Write-Host "Added Audit.log to the directory C:\DDS\Logs" }
     } catch {
@@ -196,7 +226,7 @@ if ($logFiles.Value -eq 1 -or $override -eq $true) {
   # Checks to see if the Scheduled Automation.log file exists and creates it if it doesn't
   if(!(Test-Path "C:\DDS\Logs\Scheduled Automation.log")) {
     try {
-      New-Item -ItemType File -Path "C:\DDS\Logs\Scheduled Automation.log" -Force
+      New-Item -ItemType File -Path "C:\DDS\Logs\Scheduled Automation.log" -Force -ErrorAction Stop
       
       if ($verbose -eq $true) { Write-Host "Added Scheduled Automation.log to the directory C:\DDS\Logs" }
     } catch {
@@ -207,7 +237,7 @@ if ($logFiles.Value -eq 1 -or $override -eq $true) {
   # Checks to see if the Defender.log file exists and creates it if it doesn't
   if(!(Test-Path 'C:\DDS\Logs\Defender.log')) {
     try {
-      New-Item -ItemType File -Path "C:\DDS\Logs\Defender.log" -Force
+      New-Item -ItemType File -Path "C:\DDS\Logs\Defender.log" -Force -ErrorAction Stop
       
       if ($verbose -eq $true) { Write-Host "Added Defender.log to the directory C:\DDS\Logs" }
     } catch {
@@ -217,7 +247,7 @@ if ($logFiles.Value -eq 1 -or $override -eq $true) {
 }
 
 # Modern Standby configuration.
-if ($modernStandby.Value -eq 1 -and !$isLaptop) {
+if (($modernStandby.Value -eq 1 -or $override -eq $true) -and !$isLaptop) {
   # The registry path where PlatformAoAcOverride exists
   $regPath = "HKLM\SYSTEM\CurrentControlSet\Control\Power"
   
@@ -231,7 +261,7 @@ if ($modernStandby.Value -eq 1 -and !$isLaptop) {
   # Adds the PlatformAoAcOverride registry key to disable UAC
   if ($overridgeRegKey -eq $null) {
     try {
-      reg add $regPath /v PlatformAoAcOverride /t REG_DWORD /d 0 /f
+      Invoke-Native { reg add $regPath /v PlatformAoAcOverride /t REG_DWORD /d 0 /f }
       } catch {
       Write-Host "Failed to add the PlatformAoAcOverride Registry key: $_"
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to add the PlatformAoAcOverride Registry key: $_"
@@ -240,7 +270,7 @@ if ($modernStandby.Value -eq 1 -and !$isLaptop) {
     # if PlatformAoAcOverride does exist and isn't 0 for some reason, this should force the value back to 0
     if ($overridgeRegKey.PlatformAoAcOverride -ne 0) {
       try {
-        reg add $regPath /v PlatformAoAcOverride /t REG_DWORD /d 0 /f
+        Invoke-Native { reg add $regPath /v PlatformAoAcOverride /t REG_DWORD /d 0 /f }
         
         if ($verbose -eq $true) { Write-Host "The PlatformAoAcOverride Registry key already existed but was incorrectly set. The value is now 0." }
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The PlatformAoAcOverride Registry key already existed but was incorrectly set. The value is now 0."
@@ -273,7 +303,8 @@ if ($uac.Value -eq 1 -or $override -eq $true) {
   # If the EnableLUA registry key doesn't exist or isn't set to 0, try to add the registry key and set the value to 0.
   if ($uacRegKey -eq $null -or $uacRegKey.EnableLUA -ne 0) {
     try {
-      reg add $regPath /v EnableLUA /t REG_DWORD /d 0 /f
+      Invoke-Native { reg add $regPath /v EnableLUA /t REG_DWORD /d 0 /f }
+      Enable-PendingReboot
     } catch {
       Write-Host "Failed to add the EnableLUA Registry key and disable UAC."
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to add the EnableLUA Registry key and disable UAC."
@@ -300,104 +331,106 @@ if ($powerOptions.Value -eq 1 -or $override -eq $true) {
     
   # Set sleep settings to "Never"
   try {
-    powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP STANDBYIDLE 0
-    powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP STANDBYIDLE 0
+    Set-PowerValue SUB_SLEEP STANDBYIDLE
   } catch {
     Write-Host "Failed to set sleep settings to Never: $_"
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to set sleep settings to Never: $_"
     
-    $error++
+    $errors++
   }
   
   # Set hibernate after settings to "Off"
   try {
-    powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP HYBRIDSLEEP 0
-    powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP HYBRIDSLEEP 0
+    Set-PowerValue SUB_SLEEP HYBRIDSLEEP
   } catch {
     Write-Host "Failed to set hibernate after to off: $_"
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to set hibernate after to off: $_"
     
-    $error++
+    $errors++
   }
   
   if ($isLaptop -eq 0) {
     # Disable hibernation
     try {
-      powercfg -h off
+      Invoke-Native { powercfg -h off }
     } catch {
       Write-Host "Failed to disable hibernation: $_"
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to disable hibernation: $_"
       
-      $error++
+      $errors++
     }
   }
   
   # Disable hybrid sleep
   try {
-    powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP HIBERNATEIDLE 0
-    powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP HIBERNATEIDLE 0
+    Set-PowerValue SUB_SLEEP HIBERNATEIDLE
   } catch {
     Write-Host "Failed to disable hybrid sleep: $_"
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to disable hybrid sleep: $_"
     
-    $error++
+    $errors++
   }
   
   # Disable wake timer
   try {
-    powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 0
-    powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 0
+    Set-PowerValue SUB_SLEEP RTCWAKE
   } catch {
     Write-Host "Failed to disable wake timer: $_"
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to disable wake timer: $_"
     
-    $error++
+    $errors++
   }
   
   # Disable USB selective suspend timeout
   try {
-    powercfg /setacvalueindex SCHEME_CURRENT $usbSubGUID $usbSelectiveSuspend 0
-    powercfg /setdcvalueindex SCHEME_CURRENT $usbSubGUID $usbSelectiveSuspend 0
+    Set-PowerValue $usbSubGUID $usbSelectiveSuspend
   } catch {
     Write-Host "Failed to disable USB selective suspend timeout: $_"
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to disable USB selective suspend timeout: $_"
     
-    $error++
+    $errors++
   }
   
   # Disable Hub selective suspend timeout
   try {
-    powercfg /setacvalueindex SCHEME_CURRENT $usbSubGUID $hubSelectiveSuspend 0
-    powercfg /setdcvalueindex SCHEME_CURRENT $usbSubGUID $hubSelectiveSuspend 0
+    Set-PowerValue $usbSubGUID $hubSelectiveSuspend
   } catch {
     Write-Host "Failed to disable USB selective suspend timeout: $_"
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to disable USB selective suspend timeout: $_"
     
-    $error++
+    $errors++
   }
   
   # Disable USB 3 Link Power Mangement
   try {
-    powercfg /setacvalueindex SCHEME_CURRENT $usbSubGUID $usbLinkPowerManagement 0
-    powercfg /setdcvalueindex SCHEME_CURRENT $usbSubGUID $usbLinkPowerManagement 0
+    Set-PowerValue $usbSubGUID $usbLinkPowerManagement
   } catch {
     Write-Host "Failed to disable USB 3 Link Power Mangement: $_"
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to disable USB 3 Link Power Mangement: $_"
     
-    $error++
+    $errors++
   }
   
   # Disable Turn off hard disk after
   try {
-    powercfg /setacvalueindex SCHEME_CURRENT SUB_DISK DISKIDLE 0
-    powercfg /setdcvalueindex SCHEME_CURRENT SUB_DISK DISKIDLE 0
+    Set-PowerValue SUB_DISK DISKIDLE
   } catch {
     Write-Host "Failed to disable Turn off hard disk idle: $_"
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to disable Turn off hard disk idle: $_"
     
-    $error++
+    $errors++
   }
   
+  # Re-apply the active scheme so the changes take effect
+  try {
+    Invoke-Native { powercfg /setactive SCHEME_CURRENT }
+  } catch {
+    Write-Host "Failed to apply the active power scheme: $_"
+    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to apply the active power scheme: $_"
+
+    $errors++
+  }
+
   # Show any the number of errors that occurred (if any)
   if ($errors -ne 0) {
     Write-Host "$errors error(s) were encountered while setting power options."
@@ -427,7 +460,7 @@ if ($firewall.Value -eq 1 -or $override -eq $true) {
     else {
       # Turn off the Domain, Public, and Private firewalls
       try {
-        NetSh Advfirewall set allprofiles state off
+        Invoke-Native { NetSh Advfirewall set allprofiles state off }
       } catch {
         Write-Host "Failed to disable Windows Firewall: $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to disable Windows Firewall: $_"
@@ -452,8 +485,8 @@ if ($timeZone.Value -eq 1 -or $override -eq $true) {
   if ($timeZone -ne "Eastern Standard Time") {
     # Sets timezone to EST
     try {
-     Set-TimeZone -Id 'Eastern Standard Time'
-     w32tm /resync /force
+     Set-TimeZone -Id 'Eastern Standard Time' -ErrorAction Stop
+     Invoke-Native { w32tm /resync /force }
     } catch {
       Write-Host "Failed to set timezone to EST. Current time zone is $($timeZone)"
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to set timezone to EST. Current time zone is $($timeZone)"
@@ -471,9 +504,9 @@ if ($services.Value -eq 1 -or $override -eq $true) {
   $errors = 0
   
   # Pulls the services to variables for use later
-  $fdrpService = Get-Service -name FDResPub
-  $ssdpService = Get-Service -name SSDPSRV
-  $upnpService = Get-Service -name upnphost
+  $fdrpService = Get-Service -name FDResPub -ErrorAction SilentlyContinue
+  $ssdpService = Get-Service -name SSDPSRV -ErrorAction SilentlyContinue
+  $upnpService = Get-Service -name upnphost -ErrorAction SilentlyContinue
   
   Write-Host "Configuring the FDResPub, SSDPSRV, and upnphost services..."
   Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Configuring the FDResPub, SSDPSRV, and upnphost services..."
@@ -488,7 +521,7 @@ if ($services.Value -eq 1 -or $override -eq $true) {
     # If the service isn't set to Automatic, set the service to Automatic
     if ($fdrpService.StartType -ne 'Automatic') {
       try {
-        Set-Service -Name FDResPub -StartupType Automatic
+        Set-Service -Name FDResPub -StartupType Automatic -ErrorAction Stop
       } catch {
         Write-Host "Unable to set the startup type of FDResPub to Automatic: $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Unable to set the startup type of FDResPub to Automatic: $_"
@@ -503,7 +536,7 @@ if ($services.Value -eq 1 -or $override -eq $true) {
     # If the service isn't running, start it
     if ($fdrpService.Status -ne 'Running') {
       try {
-        Start-Service -Name FDResPub
+        Start-Service -Name FDResPub -ErrorAction Stop
       } catch {
         Write-Host "Unable to start the FDResPub service: $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Unable to start the FDResPub service: $_"
@@ -526,7 +559,7 @@ if ($services.Value -eq 1 -or $override -eq $true) {
     # If the service isn't set to Automatic, set the service to Automatic
     if ($ssdpService.StartType -ne 'Automatic') {
       try {
-        Set-Service -Name SSDPSRV -StartupType Automatic
+        Set-Service -Name SSDPSRV -StartupType Automatic -ErrorAction Stop
       } catch {
         Write-Host "Unable to set the startup type of SSDPSRV to Automatic: $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Unable to set the startup type of SSDPSRV to Automatic: $_"
@@ -541,7 +574,7 @@ if ($services.Value -eq 1 -or $override -eq $true) {
     # If the service isn't running, start it
     if ($ssdpService.Status -ne 'Running') {
       try {
-        Start-Service -Name SSDPSRV
+        Start-Service -Name SSDPSRV -ErrorAction Stop
       } catch {
         Write-Host "Unable to start the SSDPSRV service: $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Unable to start the SSDPSRV service: $_"
@@ -564,7 +597,7 @@ if ($services.Value -eq 1 -or $override -eq $true) {
     # If the service isn't set to Automatic, set the service to Automatic
     if ($upnpService.StartType -ne 'Automatic') {
       try {
-        Set-Service -Name upnphost -StartupType Automatic
+        Set-Service -Name upnphost -StartupType Automatic -ErrorAction Stop
       } catch {
         Write-Host "Unable to set the startup type of upnphost to Automatic: $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Unable to set the startup type of upnphost to Automatic: $_"
@@ -579,7 +612,7 @@ if ($services.Value -eq 1 -or $override -eq $true) {
     # If the service isn't running, start it
     if ($upnpService.Status -ne 'Running') {
       try {
-        Start-Service -Name upnphost
+        Start-Service -Name upnphost -ErrorAction Stop
       } catch {
         Write-Host "Unable to start the upnphost service: $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Unable to start the upnphost service: $_"
@@ -616,7 +649,8 @@ if ($fastBoot.Value -eq 1 -or $override -eq $true) {
   if ($hiberbootRegKey -eq $null) {
     try {
       # Add the registry key and set it to 0.
-      reg add $regPath /v HiberbootEnabled /t REG_DWORD /d 0 /f
+      Invoke-Native { reg add $regPath /v HiberbootEnabled /t REG_DWORD /d 0 /f }
+      Enable-PendingReboot
     } catch {
       Write-Host "The HiberbootEnabled registry key doesn't exist. Failed to add the registry key and disable fast boot: $_"
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The HiberbootEnabled registry key doesn't exist. Failed to add the registry key and disable fast boot: $_"
@@ -627,7 +661,8 @@ if ($fastBoot.Value -eq 1 -or $override -eq $true) {
     if ($hiberbootRegKey.HiberbootEnabled -ne 0) {
       try {
         # Add the registry key and set it to 0.
-        reg add $regPath /v HiberbootEnabled /t REG_DWORD /d 0 /f
+        Invoke-Native { reg add $regPath /v HiberbootEnabled /t REG_DWORD /d 0 /f }
+        Enable-PendingReboot
       } catch {
         Write-Host "Failed to set the HiberbootEnabled registry key to 0 and disable fast boot: $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to set the HiberbootEnabled registry key to 0 and disable fast boot: $_"
@@ -659,7 +694,7 @@ if ($isoMounting.Value -eq 1 -or $override -eq $true) {
   else {
     try {
       # This will add the registry key 'ProgrammaticAccessOnly' under the given registry path
-      reg add $regPath /v ProgrammaticAccessOnly /t REG_SZ /f
+      Invoke-Native { reg add $regPath /v ProgrammaticAccessOnly /t REG_SZ /f }
     } catch {
       Write-Host "Failed to set ISO mounting to not be the default action of an ISO: $_"
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to set ISO mounting to not be the default action of an ISO: $_"
@@ -680,6 +715,7 @@ if ($nic.Value -eq 1 -or $override -eq $true) {
   
   # Configure all NIC(s)
   foreach ($NIC in $NICs) {
+    $errorsBefore = $errors
     $IPv6 = (Get-NetAdapterBinding -Name $NIC.Name -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue).Enabled # Should be false
     $WoMP = (Get-NetAdapterAdvancedProperty -Name $NIC.Name -DisplayName "Wake on Magic Packet" -ErrorAction SilentlyContinue).RegistryValue # Should be 0
     $WoP = (Get-NetAdapterAdvancedProperty -Name $NIC.Name -DisplayName "Wake on pattern match" -ErrorAction SilentlyContinue).RegistryValue # Should be 0
@@ -688,9 +724,6 @@ if ($nic.Value -eq 1 -or $override -eq $true) {
     $GE = (Get-NetAdapterAdvancedProperty -Name $NIC.Name -DisplayName "Green Ethernet" -ErrorAction SilentlyContinue).RegistryValue # Should be 0
     $ULPM = (Get-NetAdapterAdvancedProperty -Name $NIC.Name -DisplayName "Ultra Low Power Mode" -ErrorAction SilentlyContinue).RegistryValue # Should be 0
     $PCI = (Get-NetAdapterAdvancedProperty -Name $NIC.Name -DisplayName "PCI Express Link Power Saving" -ErrorAction SilentlyContinue).RegistryValue # Should be 0
-    $powerWoMP = (Get-NetAdapterPowerManagement -Name $NIC.Name -ErrorAction SilentlyContinue).WakeOnMagicPacket # Should be "Disabled"
-    $powerWoP = (Get-NetAdapterPowerManagement -Name $NIC.Name -ErrorAction SilentlyContinue).WakeOnPattern # Should be "Disabled"
-    $powerSaving = (Get-NetAdapterPowerManagement -Name $NIC.Name -ErrorAction SilentlyContinue).AllowComputerToTurnOffDevice # Should be "Disabled"
     
     # Configure IPv6
     if ($IPv6 -eq $null) { 
@@ -704,7 +737,7 @@ if ($nic.Value -eq 1 -or $override -eq $true) {
         if ($verbose -eq $true) { Write-Host "Disabling IPv6 on NIC $($NIC.name)..." }
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Disabling IPv6 on NIC $($NIC.name)..."
         
-        Set-NetAdapterBinding -Name $NIC.Name -ComponentID ms_tcpip6 -Enabled $false
+        Set-NetAdapterBinding -Name $NIC.Name -ComponentID ms_tcpip6 -Enabled $false -ErrorAction Stop
       } catch {
         Write-Host "An error occurred while configuring IPv6 on NIC $($NIC.name): $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") An error occurred while configuring IPv6 on NIC $($NIC.name): $_"
@@ -725,7 +758,7 @@ if ($nic.Value -eq 1 -or $override -eq $true) {
         if ($verbose -eq $true) { Write-Host "Disabling Wake on Magic Packet on NIC $($NIC.name)..." }
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Disabling Wake on Magic Packet on NIC $($NIC.name)..."
         
-        Set-NetAdapterAdvancedProperty -Name $NIC.name -DisplayName "Wake on Magic Packet" -RegistryValue 0
+        Set-NetAdapterAdvancedProperty -Name $NIC.name -DisplayName "Wake on Magic Packet" -RegistryValue 0 -ErrorAction Stop
       } catch {
         Write-Host "An error occurred while configuring Wake on Magic Packet on NIC $($NIC.name): $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") An error occurred while configuring Wake on Magic Packet on NIC $($NIC.name): $_"
@@ -746,7 +779,7 @@ if ($nic.Value -eq 1 -or $override -eq $true) {
         if ($verbose -eq $true) { Write-Host "Disabling Wake on Pattern on NIC $($NIC.name)..." }
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Disabling Wake on Pattern on NIC $($NIC.name)..."
         
-        Set-NetAdapterAdvancedProperty -Name $NIC.name -DisplayName "Wake on pattern match" -RegistryValue 0
+        Set-NetAdapterAdvancedProperty -Name $NIC.name -DisplayName "Wake on pattern match" -RegistryValue 0 -ErrorAction Stop
       } catch {
         Write-Host "An error occurred while configuring Wake on Pattern on NIC $($NIC.name): $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") An error occurred while configuring Wake on Pattern on NIC $($NIC.name): $_"
@@ -767,7 +800,7 @@ if ($nic.Value -eq 1 -or $override -eq $true) {
         if ($verbose -eq $true) { Write-Host "Disabling Energy Efficient Ethernet on NIC $($NIC.name)..." }
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Disabling Energy Efficient Ethernet on NIC $($NIC.name)..."
         
-        Set-NetAdapterAdvancedProperty -Name $NIC.name -DisplayName "Energy Efficient Ethernet" -RegistryValue 0
+        Set-NetAdapterAdvancedProperty -Name $NIC.name -DisplayName "Energy Efficient Ethernet" -RegistryValue 0 -ErrorAction Stop
       } catch {
         Write-Host "An error occurred while configuring Energy Efficient Ethernet on NIC $($NIC.name): $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") An error occurred while configuring Energy Efficient Ethernet on NIC $($NIC.name): $_"
@@ -788,7 +821,7 @@ if ($nic.Value -eq 1 -or $override -eq $true) {
         if ($verbose -eq $true) { Write-Host "Disabling Advanced EEE on NIC $($NIC.name)..." }
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Disabling Advanced EEE on NIC $($NIC.name)..."
         
-        Set-NetAdapterAdvancedProperty -Name $NIC.name -DisplayName "Advanced EEE" -RegistryValue 0
+        Set-NetAdapterAdvancedProperty -Name $NIC.name -DisplayName "Advanced EEE" -RegistryValue 0 -ErrorAction Stop
       } catch {
         Write-Host "An error occurred while configuring Advanced EEE on NIC $($NIC.name): $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") An error occurred while configuring Advanced EEE on NIC $($NIC.name): $_"
@@ -809,7 +842,7 @@ if ($nic.Value -eq 1 -or $override -eq $true) {
         if ($verbose -eq $true) { Write-Host "Disabling Green Ethernet on NIC $($NIC.name)..." }
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Disabling Green Ethernet on NIC $($NIC.name)..."
         
-        Set-NetAdapterAdvancedProperty -Name $NIC.name -DisplayName "Green Ethernet" -RegistryValue 0
+        Set-NetAdapterAdvancedProperty -Name $NIC.name -DisplayName "Green Ethernet" -RegistryValue 0 -ErrorAction Stop
       } catch {
         Write-Host "An error occurred while configuring Green Ethernet on NIC $($NIC.name): $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") An error occurred while configuring Green Ethernet on NIC $($NIC.name): $_"
@@ -830,7 +863,7 @@ if ($nic.Value -eq 1 -or $override -eq $true) {
         if ($verbose -eq $true) { Write-Host "Disabling Ultra Low Power Mode on NIC $($NIC.name)..." }
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Disabling Ultra Low Power Mode on NIC $($NIC.name)..."
         
-        Set-NetAdapterAdvancedProperty -Name $NIC.name -DisplayName "Ultra Low Power Mode" -RegistryValue 0
+        Set-NetAdapterAdvancedProperty -Name $NIC.name -DisplayName "Ultra Low Power Mode" -RegistryValue 0 -ErrorAction Stop
       } catch {
         Write-Host "An error occurred while configuring Ultra Low Power Mode on NIC $($NIC.name): $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") An error occurred while configuring Ultra Low Power Mode on NIC $($NIC.name): $_"
@@ -851,7 +884,7 @@ if ($nic.Value -eq 1 -or $override -eq $true) {
         if ($verbose -eq $true) { Write-Host "Disabling PCI Express Link Power Saving on NIC $($NIC.name)..." }
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Disabling PCI Express Link Power Saving on NIC $($NIC.name)..."
         
-        Set-NetAdapterAdvancedProperty -Name $NIC.name -DisplayName "PCI Express Link Power Saving" -RegistryValue 0
+        Set-NetAdapterAdvancedProperty -Name $NIC.name -DisplayName "PCI Express Link Power Saving" -RegistryValue 0 -ErrorAction Stop
       } catch {
         Write-Host "An error occurred while configuring PCI Express Link Power Saving on NIC $($NIC.name): $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") An error occurred while configuring PCI Express Link Power Saving on NIC $($NIC.name): $_"
@@ -860,48 +893,31 @@ if ($nic.Value -eq 1 -or $override -eq $true) {
       }
     }
     
-    # Configure Power Management
-    if ($powerWoMP -eq "Disabled") {
-      if ($verbose -eq $true) { Write-Host "Wake on Magic Packet is already disabled on NIC $($NIC.name)." }
-      Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Wake on Magic Packet is already disabled on NIC $($NIC.name)."
-    } else {
-      try {
-        if ($verbose -eq $true) { Write-Host "Disabling Wake on Magic Packet on NIC $($NIC.name)..." }
-        Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Disabling Wake on Magic Packet on NIC $($NIC.name)..."
-        
-        $NIC |? {
-          $_.AllowComputerToTurnOffDevice = 'Disabled'
-          $_.DeviceSleepOnDisconnect = 'Disabled'
-        }
-        $NIC | Set-NetAdapterPowerManagement
-      } catch {
-        Write-Host "An error occurred while disabling Wake on Magic Packet on NIC $($NIC.name): $_"
-        Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") An error occurred while disabling Wake on Magic Packet on NIC $($NIC.name): $_"
-        
-        $errors++
+    # Configure Power Management. Only settings that are currently Enabled are changed.
+    try {
+      $pm = Get-NetAdapterPowerManagement -Name $NIC.Name -ErrorAction Stop
+      $toDisable = @('AllowComputerToTurnOffDevice', 'DeviceSleepOnDisconnect', 'WakeOnMagicPacket', 'WakeOnPattern') |
+        Where-Object { $pm.$_ -eq 'Enabled' }
+
+      if ($toDisable) {
+        if ($verbose -eq $true) { Write-Host "Disabling $($toDisable -join ', ') on NIC $($NIC.name)..." }
+        Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Disabling $($toDisable -join ', ') on NIC $($NIC.name)..."
+
+        foreach ($property in $toDisable) { $pm.$property = 'Disabled' }
+        $pm | Set-NetAdapterPowerManagement -ErrorAction Stop
+      } else {
+        if ($verbose -eq $true) { Write-Host "Power management is already configured on NIC $($NIC.name)." }
+        Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Power management is already configured on NIC $($NIC.name)."
       }
+    } catch {
+      Write-Host "An error occurred while configuring power management on NIC $($NIC.name): $_"
+      Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") An error occurred while configuring power management on NIC $($NIC.name): $_"
+
+      $errors++
     }
-    
-    # Set Power Saving
-    if ($powerSaving -eq "Disabled") {
-      if ($verbose -eq $true) { Write-Host "Power Saving is already disabled on NIC $($NIC.name)." }
-      Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Power Saving is already disabled on NIC $($NIC.name)."
-    } else {
-      try {
-        if ($verbose -eq $true) { Write-Host "Disabling Power Saving on NIC $($NIC.name)..." }
-        Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Disabling Power Saving on NIC $($NIC.name)..."
-        
-        Set-NetAdapterPowerManagement -Name $NIC.name -AllowComputerToTurnOffDevice Disabled
-      } catch {
-        Write-Host "An error occurred while disabling Power Saving on NIC $($NIC.name): $_"
-        Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") An error occurred while disabling Power Saving on NIC $($NIC.name): $_"
-        
-        $errors++
-      }
-    }
-    
+
     # Increment the error count if necessary
-    if ($errors -gt 0) {
+    if ($errors -gt $errorsBefore) {
       Write-Host "There were errors configuring the NIC $($NIC.name)."
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") There were errors configuring the NIC $($NIC.name)."
     } else {
@@ -921,21 +937,29 @@ if ($usb.Value -eq 1 -or $override -eq $true) {
   
   try {
     # Dynamic power devices
-    $powerMgmt = Get-CimInstance -ClassName MSPower_DeviceEnable -Namespace root/WMI
+    $powerMgmt = Get-CimInstance -ClassName MSPower_DeviceEnable -Namespace root/WMI -ErrorAction Stop
 
-    # Get all USB devices with dynamic power options
-    $usbDevices = Get-CimInstance -ClassName Win32_PnPEntity |
-        Select-Object Name, @{ Name = "Enable"; Expression = { 
-            $powerMgmt | Where-Object InstanceName -Like "*$($_.PNPDeviceID)*" | Select-Object -ExpandProperty Enable }} |
-                Where-Object { $null -ne $_.Enable -and $_.Enable -eq $true } |  
-                    Where-Object {$_.Name -like "*USB*" -and $_.Name -notlike "*Virtual*"}
-    
-    # Try to disable the power option on each USB devcie from above
-    $powerMgmt | Where-Object { $_.InstanceName -Like "*$($usbDevice.PNPDeviceID)*" } | Set-CimInstance -Property @{Enable = $false}
+    # Physical USB devices and controllers
+    $usbDevices = Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction Stop |
+      Where-Object { $_.Name -like "*USB*" -and $_.Name -notlike "*Virtual*" }
+
+    # Disable the power option on each USB device that has it enabled
+    foreach ($device in $usbDevices) {
+      try {
+        $powerMgmt |
+          Where-Object { $_.Enable -and $_.InstanceName.StartsWith($device.PNPDeviceID, [StringComparison]::OrdinalIgnoreCase) } |
+          Set-CimInstance -Property @{ Enable = $false } -ErrorAction Stop
+      } catch {
+        Write-Host "Failed to configure $($device.Name): $_"
+        Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to configure $($device.Name): $_"
+
+        $errors++
+      }
+    }
   } catch {
     Write-Host "Failed to disable 'Allow the computer to turn off this device to save power' on all USB devices: $_"
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to disable 'Allow the computer to turn off this device to save power' on all USB devices: $_"
-    
+
     $errors++
   }
 
@@ -965,7 +989,7 @@ if ($adobe.Value -eq 1 -or $override -eq $true) {
     # If the registry key doesn't exist, create it.
     if ($32BitAdminRegKey -eq $null -or $32BitAdminRegKey.$32BitExePath -ne "RUNASADMIN") {
       try {
-       reg add $regPath /v $32BitExePath /t REG_SZ /d "RUNASADMIN" /f 
+       Invoke-Native { reg add $regPath /v $32BitExePath /t REG_SZ /d "RUNASADMIN" /f }
       } catch {
         Write-Host "Failed to add the RUNASADMIN registry key: $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to add the RUNASADMIN registry key: $_"
@@ -987,12 +1011,14 @@ if ($adobe.Value -eq 1 -or $override -eq $true) {
       Write-Host "Adobe is already configured to run as admin."
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Adobe is already configured to run as admin."
     }
-  } # Check for the 64-bit version of Adobe.
-  elseif(Test-Path $64BitExePath) {
+  }
+
+  # Check for the 64-bit version of Adobe.
+  if (Test-Path $64BitExePath) {
       # If the registry key doesn't exist, create it.
     if ($64BitAdminRegKey -eq $null -or $64BitAdminRegKey.$64BitExePath -ne "RUNASADMIN") {
       try {
-       reg add $regPath /v $64BitExePath /t REG_SZ /d "RUNASADMIN" /f 
+       Invoke-Native { reg add $regPath /v $64BitExePath /t REG_SZ /d "RUNASADMIN" /f }
       } catch {
         Write-Host "Failed to add the RUNASADMIN registry key: $_"
         Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to add the RUNASADMIN registry key: $_"
@@ -1015,7 +1041,8 @@ if ($adobe.Value -eq 1 -or $override -eq $true) {
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Adobe is already configured to run as admin."
     }
   }
-  else {
+
+  if (!(Test-Path $32BitExePath) -and !(Test-Path $64BitExePath)) {
     Write-Host "Adobe is not installed or is not installed under the usual file path."
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Adobe is not installed or is not installed under the usual file path."
   }
@@ -1027,12 +1054,12 @@ if ($ucpd.Value -eq 1 -or $override -eq $true) {
   Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Disabling the User Choice Protection Driver..."
 
   # Get the current state of the registry key
-  $UCPDRegistry = Get-ItemProperty -Path “HKLM:\SYSTEM\CurrentControlSet\Services\UCPD” -Name “Start” -ErrorAction SilentlyContinue
+  $UCPDRegistry = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\UCPD" -Name "Start" -ErrorAction SilentlyContinue
 
   # Set the registry key if it exists. If the key doesn't exist, we shouldn't have to worry about it.
   if ($UCPDRegistry -and $UCPDRegistry.Start -ne 4) {
     try {
-	    New-ItemProperty -Path “HKLM:\SYSTEM\CurrentControlSet\Services\UCPD” -Name “Start” -Value 4 -PropertyType DWORD -Force
+	    New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\UCPD" -Name "Start" -Value 4 -PropertyType DWORD -Force -ErrorAction Stop
     } catch {
 	    Write-Host "Failed to set the UCPD Start registry key: $_"
 	    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to set the UCPD Start registry key: $_"
@@ -1048,7 +1075,7 @@ if ($ucpd.Value -eq 1 -or $override -eq $true) {
   # Disable the scheduled task if it exists.
   if ($UCPDTask -and $UCPDTask.State -ne "Disabled" ) {
     try {
-	    Disable-ScheduledTask -TaskPath "\Microsoft\Windows\AppxDeploymentClient\" -TaskName "UCPD velocity" -ErrorAction Continue
+	    Disable-ScheduledTask -TaskPath "\Microsoft\Windows\AppxDeploymentClient\" -TaskName "UCPD velocity" -ErrorAction Stop
     } catch {
 	    Write-Host "Failed to disable the UCPD velocity scheduled task: $_"
 	    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to disable the UCPD velocity scheduled task: $_"
@@ -1067,18 +1094,18 @@ if ($autoRun.Value -eq 1 -or $override -eq $true) {
   Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Disabling Autorun and Autoplay on all drives..."
   
   # Get the current value of the NoDriveTypeAutorun key
-  $autorunReg = Get-ItemProperty -Path “HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\policies\Explorer” -Name “NoDriveTypeAutorun” -ErrorAction SilentlyContinue
+  $autorunReg = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\policies\Explorer" -Name "NoDriveTypeAutorun" -ErrorAction SilentlyContinue
   # Set the value or create the NoDriveTypeAutorun key if it doesn't exist or isn't set correctly.
   if ($autorunReg -and $autorunReg.NoDriveTypeAutorun -ne 0xFF) {
     try {
-      Set-ItemProperty -Path “HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\policies\Explorer” -Name “NoDriveTypeAutorun” -Value 0xFF -Force
+      Set-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\policies\Explorer" -Name "NoDriveTypeAutorun" -Value 0xFF -Force -ErrorAction Stop
     } catch {
       Write-Host "Failed to set the NoDriveTypeAutorun registry key: $_"
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to set the NoDriveTypeAutorun registry key: $_"
     }
   } else {
     try {
-      New-ItemProperty -Path “HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\policies\Explorer” -Name “NoDriveTypeAutorun” -Value 0xFF -PropertyType DWORD -Force
+      New-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\policies\Explorer" -Name "NoDriveTypeAutorun" -Value 0xFF -PropertyType DWORD -Force -ErrorAction Stop
     } catch {
       Write-Host "Failed to set the NoDriveTypeAutorun registry key: $_"
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to set the NoDriveTypeAutorun registry key: $_"
@@ -1092,7 +1119,7 @@ if ($vss.Value -eq 1 -or $override -eq $true) {
   Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Configuring Volume Shadow Copy Storage to 10%..."
 
   $output = vssadmin resize shadowstorage /for=C: /on=C: /maxsize=10% 2>&1
-  if ($output -notcontains 'Successfully resized the shadow copy storage association') {
+  if ($LASTEXITCODE -ne 0) {
     Write-Host "Failed to resize shadow storage. Output: $output"
     Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Failed to resize shadow storage. Output: $output"
   }
