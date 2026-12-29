@@ -662,26 +662,12 @@ function Audit-NicConfiguration {
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The NIC $($NIC.Name) is running at $linkSpeed."
     }
     
-    # If the IP of the NIC is static, count it. Otherwise, check for manually configured DNS.
+    # If the IP of the NIC is static, count it.
     if ((Get-NetIPAddress -InterfaceAlias $NIC.Name -ErrorAction SilentlyContinue).PrefixOrigin -eq "Manual") {
       if ($verbose -eq $true) { Write-Host "The NIC $($NIC.Name) has a static IP." }
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The NIC $($NIC.Name) has a static IP."
 
       $staticIPCount++
-    } else {
-      # NameServer only holds manually entered DNS servers. Check both IPv4 and IPv6.
-      foreach ($stack in "Tcpip", "Tcpip6") {
-        $path = "HKLM:\SYSTEM\CurrentControlSet\Services\$stack\Parameters\Interfaces\$($NIC.InterfaceGuid)"
-        $nameServer = (Get-ItemProperty -LiteralPath $path -ErrorAction SilentlyContinue).NameServer
-
-        if (-not [string]::IsNullOrWhiteSpace($nameServer)) {
-          if ($verbose -eq $true) { Write-Host "The NIC $($NIC.Name) has manually configured DNS: $nameServer." }
-          Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The NIC $($NIC.Name) has manually configured DNS: $nameServer."
-
-          $manualDNSCount++
-          break # Count each NIC only once.
-        }
-      }
     } 
   }
   
@@ -708,22 +694,6 @@ function Audit-NicConfiguration {
       Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") Removing the Static IP device tag..."
       
       Remove-NinjaTag -Name "Static IP"
-    }
-  }
-
-  if ($manualDNSCount -gt 0) {
-    if ($tags -contains "Manual DNS") {
-      if ($verbose -eq $true) { Write-Host "The device already has the Manual DNS device tag." }
-      Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") The device already has the Manual DNS device tag."
-    } else {
-      Set-NinjaTag -Name "Manual DNS"
-    }
-  } else {
-    if ($verbose -eq $true) { Write-Host "No manually configured DNS was found on NIC(s) without a static IP." }
-    Add-Content -Path $logPath -Value "$(Get-Date -UFormat "%Y/%m/%d %T:") No manually configured DNS was found on NIC(s) without a static IP."
-
-    if ($tags -contains "Manual DNS") {
-      Remove-NinjaTag -Name "Manual DNS"
     }
   }
 
